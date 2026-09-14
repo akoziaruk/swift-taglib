@@ -304,9 +304,34 @@ struct TTTagLibTags {
   int year;
   int hasTrackNumber;
   int trackNumber;
+  char *discNumber;
+  char *composer;
   int hasBPM;
   int bpm;
   char *comment;
+  char *conductor;
+  char *lyricist;
+  char *remixer;
+  char *grouping;
+  char *copyright;
+  char *encodedBy;
+  char *encoderSettings;
+  char *fileOwner;
+  char *publisher;
+  char *subtitle;
+  char *initialKey;
+  char *lyrics;
+  char *iTunesGrouping;
+  char *movementName;
+  int hasMovementIndex;
+  int movementIndex;
+  int hasMovementCount;
+  int movementCount;
+  char *podcastCategory;
+  char *podcastDescription;
+  char *podcastID;
+  char *podcastKeywords;
+  char *originalFilename;
   unsigned char *artworkData;
   int artworkSize;
 };
@@ -343,6 +368,21 @@ static char *ttPropertyWithFallback(const TagLib::PropertyMap &properties, const
   char *value = ttProperty(properties, primaryKey);
   if(value != nullptr) { return value; }
   return ttProperty(properties, fallbackKey);
+}
+
+static char *ttID3TextFrame(TagLib::ID3v2::Tag *tag, const char *frameID) {
+  if(tag == nullptr) { return nullptr; }
+
+  const TagLib::ID3v2::FrameList frames = tag->frameList(TagLib::ByteVector(frameID));
+  if(frames.isEmpty()) { return nullptr; }
+
+  return ttDuplicateString(frames.front()->toString());
+}
+
+static char *ttAIFFTextFrame(const char *path, const char *frameID) {
+  TagLib::RIFF::AIFF::File file(path, true);
+  if(!file.isValid()) { return nullptr; }
+  return ttID3TextFrame(file.tag(), frameID);
 }
 
 static int ttIntProperty(const TagLib::PropertyMap &properties, const char *key, int *value) {
@@ -427,8 +467,29 @@ static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **er
   ttSetID3TextFrame(tag, "TCON", tags->genre);
   ttSetID3IntFrame(tag, "TDRC", tags->hasYear, tags->year);
   ttSetID3IntFrame(tag, "TRCK", tags->hasTrackNumber, tags->trackNumber);
+  ttSetID3TextFrame(tag, "TPOS", tags->discNumber);
+  ttSetID3TextFrame(tag, "TCOM", tags->composer);
   ttSetID3IntFrame(tag, "TBPM", tags->hasBPM, tags->bpm);
   ttSetID3CommentFrame(tag, tags->comment);
+  ttSetID3TextFrame(tag, "TPE3", tags->conductor);
+  ttSetID3TextFrame(tag, "TEXT", tags->lyricist);
+  ttSetID3TextFrame(tag, "TPE4", tags->remixer);
+  ttSetID3TextFrame(tag, "TIT1", tags->grouping);
+  ttSetID3TextFrame(tag, "TCOP", tags->copyright);
+  ttSetID3TextFrame(tag, "TENC", tags->encodedBy);
+  ttSetID3TextFrame(tag, "TSSE", tags->encoderSettings);
+  ttSetID3TextFrame(tag, "TOWN", tags->fileOwner);
+  ttSetID3TextFrame(tag, "TPUB", tags->publisher);
+  ttSetID3TextFrame(tag, "TIT3", tags->subtitle);
+  ttSetID3TextFrame(tag, "TKEY", tags->initialKey);
+  ttSetID3TextFrame(tag, "GRP1", tags->iTunesGrouping);
+  ttSetID3TextFrame(tag, "MVNM", tags->movementName);
+  ttSetID3IntFrame(tag, "MVIN", tags->hasMovementIndex, tags->movementIndex);
+  ttSetID3TextFrame(tag, "TCAT", tags->podcastCategory);
+  ttSetID3TextFrame(tag, "TDES", tags->podcastDescription);
+  ttSetID3TextFrame(tag, "TGID", tags->podcastID);
+  ttSetID3TextFrame(tag, "TKWD", tags->podcastKeywords);
+  ttSetID3TextFrame(tag, "TOFN", tags->originalFilename);
 
   if(!file.save(TagLib::ID3v2::v3)) { ttSetError(error, "TagLib failed to save AIFF metadata."); return 0; }
   return 1;
@@ -493,8 +554,34 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   tags->genre = ttProperty(properties, "GENRE");
   tags->hasYear = ttIntProperty(properties, "DATE", &tags->year);
   tags->hasTrackNumber = ttIntProperty(properties, "TRACKNUMBER", &tags->trackNumber);
+  tags->discNumber = ttProperty(properties, "DISCNUMBER");
+  tags->composer = ttProperty(properties, "COMPOSER");
   tags->hasBPM = ttIntProperty(properties, "BPM", &tags->bpm);
   tags->comment = ttProperty(properties, "COMMENT");
+  tags->conductor = ttProperty(properties, "CONDUCTOR");
+  tags->lyricist = ttProperty(properties, "LYRICIST");
+  tags->remixer = ttProperty(properties, "REMIXER");
+  tags->grouping = ttPropertyWithFallback(properties, "WORK", "GROUPING");
+  tags->copyright = ttProperty(properties, "COPYRIGHT");
+  tags->encodedBy = ttProperty(properties, "ENCODEDBY");
+  tags->encoderSettings = ttProperty(properties, "ENCODING");
+  tags->fileOwner = ttProperty(properties, "OWNER");
+  tags->publisher = ttProperty(properties, "LABEL");
+  tags->subtitle = ttProperty(properties, "SUBTITLE");
+  tags->initialKey = ttProperty(properties, "INITIALKEY");
+  tags->lyrics = ttProperty(properties, "LYRICS");
+  tags->iTunesGrouping = ttProperty(properties, "GROUPING");
+  tags->movementName = ttProperty(properties, "MOVEMENTNAME");
+  tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTNUMBER", &tags->movementIndex);
+  tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTCOUNT", &tags->movementCount);
+  tags->podcastCategory = ttProperty(properties, "PODCASTCATEGORY");
+  tags->podcastDescription = ttProperty(properties, "PODCASTDESC");
+  tags->podcastID = ttProperty(properties, "PODCASTID");
+  tags->podcastKeywords = ttPropertyWithFallback(properties, "PODCASTKEYWORDS", "KEYWORDS");
+  if(tags->podcastKeywords == nullptr && (ttHasExtension(path, "aiff") || ttHasExtension(path, "aif"))) {
+    tags->podcastKeywords = ttAIFFTextFrame(path, "TKWD");
+  }
+  tags->originalFilename = ttProperty(properties, "ORIGINALFILENAME");
 
   if(!ttCopyArtwork(fileRef, tags)) { ttSetError(error, "Failed to copy artwork data."); return 0; }
   return 1;
@@ -502,6 +589,10 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
 
 int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   if(tags == nullptr) { ttSetError(error, "Invalid tag input."); return 0; }
+  if(ttHasExtension(path, "aiff") || ttHasExtension(path, "aif")) {
+    return ttWriteAIFFTags(path, tags, error);
+  }
+
   TagLib::FileRef fileRef(path, true);
   if(fileRef.isNull()) { ttSetError(error, "TagLib could not open the file."); return 0; }
 
@@ -513,8 +604,32 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   ttReplaceProperty(properties, "GENRE", tags->genre);
   ttReplaceIntProperty(properties, "DATE", tags->hasYear, tags->year);
   ttReplaceIntProperty(properties, "TRACKNUMBER", tags->hasTrackNumber, tags->trackNumber);
+  ttReplaceProperty(properties, "DISCNUMBER", tags->discNumber);
+  ttReplaceProperty(properties, "COMPOSER", tags->composer);
   ttReplaceIntProperty(properties, "BPM", tags->hasBPM, tags->bpm);
   ttReplaceProperty(properties, "COMMENT", tags->comment);
+  ttReplaceProperty(properties, "CONDUCTOR", tags->conductor);
+  ttReplaceProperty(properties, "LYRICIST", tags->lyricist);
+  ttReplaceProperty(properties, "REMIXER", tags->remixer);
+  ttReplaceProperty(properties, "WORK", tags->grouping);
+  ttReplaceProperty(properties, "COPYRIGHT", tags->copyright);
+  ttReplaceProperty(properties, "ENCODEDBY", tags->encodedBy);
+  ttReplaceProperty(properties, "ENCODING", tags->encoderSettings);
+  ttReplaceProperty(properties, "OWNER", tags->fileOwner);
+  ttReplaceProperty(properties, "LABEL", tags->publisher);
+  ttReplaceProperty(properties, "SUBTITLE", tags->subtitle);
+  ttReplaceProperty(properties, "INITIALKEY", tags->initialKey);
+  ttReplaceProperty(properties, "LYRICS", tags->lyrics);
+  ttReplaceProperty(properties, "GROUPING", tags->iTunesGrouping);
+  ttReplaceProperty(properties, "MOVEMENTNAME", tags->movementName);
+  ttReplaceIntProperty(properties, "MOVEMENTNUMBER", tags->hasMovementIndex, tags->movementIndex);
+  ttReplaceIntProperty(properties, "MOVEMENTCOUNT", tags->hasMovementCount, tags->movementCount);
+  ttReplaceProperty(properties, "PODCASTCATEGORY", tags->podcastCategory);
+  ttReplaceProperty(properties, "PODCASTDESC", tags->podcastDescription);
+  ttReplaceProperty(properties, "PODCASTID", tags->podcastID);
+  ttReplaceProperty(properties, "PODCASTKEYWORDS", tags->podcastKeywords);
+  ttReplaceProperty(properties, "KEYWORDS", tags->podcastKeywords);
+  ttReplaceProperty(properties, "ORIGINALFILENAME", tags->originalFilename);
   fileRef.setProperties(properties);
 
   if(!fileRef.save()) { ttSetError(error, "TagLib failed to save metadata."); return 0; }
@@ -558,7 +673,28 @@ void TTTagLibFreeTags(TTTagLibTags *tags) {
   std::free(tags->album);
   std::free(tags->albumArtist);
   std::free(tags->genre);
+  std::free(tags->discNumber);
+  std::free(tags->composer);
   std::free(tags->comment);
+  std::free(tags->conductor);
+  std::free(tags->lyricist);
+  std::free(tags->remixer);
+  std::free(tags->grouping);
+  std::free(tags->copyright);
+  std::free(tags->encodedBy);
+  std::free(tags->encoderSettings);
+  std::free(tags->fileOwner);
+  std::free(tags->publisher);
+  std::free(tags->subtitle);
+  std::free(tags->initialKey);
+  std::free(tags->lyrics);
+  std::free(tags->iTunesGrouping);
+  std::free(tags->movementName);
+  std::free(tags->podcastCategory);
+  std::free(tags->podcastDescription);
+  std::free(tags->podcastID);
+  std::free(tags->podcastKeywords);
+  std::free(tags->originalFilename);
   std::free(tags->artworkData);
   std::memset(tags, 0, sizeof(TTTagLibTags));
 }
