@@ -485,6 +485,7 @@ static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **er
   ttSetID3TextFrame(tag, "GRP1", tags->iTunesGrouping);
   ttSetID3TextFrame(tag, "MVNM", tags->movementName);
   ttSetID3IntFrame(tag, "MVIN", tags->hasMovementIndex, tags->movementIndex);
+  ttSetID3IntFrame(tag, "MVCN", tags->hasMovementCount, tags->movementCount);
   ttSetID3TextFrame(tag, "TCAT", tags->podcastCategory);
   ttSetID3TextFrame(tag, "TDES", tags->podcastDescription);
   ttSetID3TextFrame(tag, "TGID", tags->podcastID);
@@ -565,21 +566,35 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   tags->copyright = ttProperty(properties, "COPYRIGHT");
   tags->encodedBy = ttProperty(properties, "ENCODEDBY");
   tags->encoderSettings = ttProperty(properties, "ENCODING");
-  tags->fileOwner = ttProperty(properties, "OWNER");
+  tags->fileOwner = ttPropertyWithFallback(properties, "OWNER", "FILEOWNER");
   tags->publisher = ttProperty(properties, "LABEL");
   tags->subtitle = ttProperty(properties, "SUBTITLE");
-  tags->initialKey = ttProperty(properties, "INITIALKEY");
+  tags->initialKey = ttPropertyWithFallback(properties, "INITIALKEY", "KEY");
   tags->lyrics = ttProperty(properties, "LYRICS");
   tags->iTunesGrouping = ttProperty(properties, "GROUPING");
   tags->movementName = ttProperty(properties, "MOVEMENTNAME");
-  tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTNUMBER", &tags->movementIndex);
+  tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTINDEX", &tags->movementIndex);
+  if(!tags->hasMovementIndex) { tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTNUMBER", &tags->movementIndex); }
   tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTCOUNT", &tags->movementCount);
+  if(!tags->hasMovementCount) { tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTTOTAL", &tags->movementCount); }
+  if(!tags->hasMovementCount) { tags->hasMovementCount = ttIntProperty(properties, "TOTALMOVEMENTS", &tags->movementCount); }
   tags->podcastCategory = ttProperty(properties, "PODCASTCATEGORY");
-  tags->podcastDescription = ttProperty(properties, "PODCASTDESC");
+  tags->podcastDescription = ttPropertyWithFallback(properties, "PODCASTDESCRIPTION", "PODCASTDESC");
   tags->podcastID = ttProperty(properties, "PODCASTID");
   tags->podcastKeywords = ttPropertyWithFallback(properties, "PODCASTKEYWORDS", "KEYWORDS");
-  if(tags->podcastKeywords == nullptr && (ttHasExtension(path, "aiff") || ttHasExtension(path, "aif"))) {
-    tags->podcastKeywords = ttAIFFTextFrame(path, "TKWD");
+  if(ttHasExtension(path, "aiff") || ttHasExtension(path, "aif")) {
+    if(tags->fileOwner == nullptr) { tags->fileOwner = ttAIFFTextFrame(path, "TOWN"); }
+    if(tags->initialKey == nullptr) { tags->initialKey = ttAIFFTextFrame(path, "TKEY"); }
+    if(!tags->hasMovementCount) {
+      char *movementCount = ttAIFFTextFrame(path, "MVCN");
+      if(movementCount != nullptr) {
+        tags->movementCount = std::atoi(movementCount);
+        tags->hasMovementCount = tags->movementCount > 0;
+        std::free(movementCount);
+      }
+    }
+    if(tags->podcastDescription == nullptr) { tags->podcastDescription = ttAIFFTextFrame(path, "TDES"); }
+    if(tags->podcastKeywords == nullptr) { tags->podcastKeywords = ttAIFFTextFrame(path, "TKWD"); }
   }
   tags->originalFilename = ttProperty(properties, "ORIGINALFILENAME");
 
@@ -616,16 +631,22 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   ttReplaceProperty(properties, "ENCODEDBY", tags->encodedBy);
   ttReplaceProperty(properties, "ENCODING", tags->encoderSettings);
   ttReplaceProperty(properties, "OWNER", tags->fileOwner);
+  ttReplaceProperty(properties, "FILEOWNER", tags->fileOwner);
   ttReplaceProperty(properties, "LABEL", tags->publisher);
   ttReplaceProperty(properties, "SUBTITLE", tags->subtitle);
   ttReplaceProperty(properties, "INITIALKEY", tags->initialKey);
+  ttReplaceProperty(properties, "KEY", tags->initialKey);
   ttReplaceProperty(properties, "LYRICS", tags->lyrics);
   ttReplaceProperty(properties, "GROUPING", tags->iTunesGrouping);
   ttReplaceProperty(properties, "MOVEMENTNAME", tags->movementName);
-  ttReplaceIntProperty(properties, "MOVEMENTNUMBER", tags->hasMovementIndex, tags->movementIndex);
+  ttReplaceIntProperty(properties, "MOVEMENTINDEX", tags->hasMovementIndex, tags->movementIndex);
+  properties.erase(ttString("MOVEMENTNUMBER"));
   ttReplaceIntProperty(properties, "MOVEMENTCOUNT", tags->hasMovementCount, tags->movementCount);
+  ttReplaceIntProperty(properties, "MOVEMENTTOTAL", tags->hasMovementCount, tags->movementCount);
+  ttReplaceIntProperty(properties, "TOTALMOVEMENTS", tags->hasMovementCount, tags->movementCount);
   ttReplaceProperty(properties, "PODCASTCATEGORY", tags->podcastCategory);
-  ttReplaceProperty(properties, "PODCASTDESC", tags->podcastDescription);
+  ttReplaceProperty(properties, "PODCASTDESCRIPTION", tags->podcastDescription);
+  properties.erase(ttString("PODCASTDESC"));
   ttReplaceProperty(properties, "PODCASTID", tags->podcastID);
   ttReplaceProperty(properties, "PODCASTKEYWORDS", tags->podcastKeywords);
   ttReplaceProperty(properties, "KEYWORDS", tags->podcastKeywords);
