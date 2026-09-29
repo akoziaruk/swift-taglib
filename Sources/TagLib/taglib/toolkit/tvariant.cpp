@@ -37,6 +37,7 @@
 #include "aifffile.h"
 #include "textidentificationframe.h"
 #include "commentsframe.h"
+#include "unsynchronizedlyricsframe.h"
 
 #include <cstdlib>
 #include <cctype>
@@ -453,6 +454,17 @@ static void ttSetID3CommentFrame(TagLib::ID3v2::Tag *tag, const char *value) {
   tag->addFrame(frame);
 }
 
+static void ttSetID3LyricsFrame(TagLib::ID3v2::Tag *tag, const char *value) {
+  tag->removeFrames(TagLib::ByteVector("USLT"));
+  if(value == nullptr || value[0] == '\0') { return; }
+
+  auto *frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF8);
+  frame->setLanguage(TagLib::ByteVector("eng"));
+  frame->setDescription(TagLib::String("", TagLib::String::UTF8));
+  frame->setText(ttString(value));
+  tag->addFrame(frame);
+}
+
 static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **error) {
   TagLib::RIFF::AIFF::File file(path, true);
   if(!file.isValid()) { ttSetError(error, "TagLib could not open the AIFF file."); return 0; }
@@ -471,6 +483,7 @@ static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **er
   ttSetID3TextFrame(tag, "TCOM", tags->composer);
   ttSetID3IntFrame(tag, "TBPM", tags->hasBPM, tags->bpm);
   ttSetID3CommentFrame(tag, tags->comment);
+  ttSetID3LyricsFrame(tag, tags->lyrics);
   ttSetID3TextFrame(tag, "TPE3", tags->conductor);
   ttSetID3TextFrame(tag, "TEXT", tags->lyricist);
   ttSetID3TextFrame(tag, "TPE4", tags->remixer);
@@ -492,7 +505,7 @@ static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **er
   ttSetID3TextFrame(tag, "TKWD", tags->podcastKeywords);
   ttSetID3TextFrame(tag, "TOFN", tags->originalFilename);
 
-  if(!file.save(TagLib::ID3v2::v3)) { ttSetError(error, "TagLib failed to save AIFF metadata."); return 0; }
+  if(!file.save(TagLib::ID3v2::v4)) { ttSetError(error, "TagLib failed to save AIFF metadata."); return 0; }
   return 1;
 }
 
@@ -573,8 +586,8 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   tags->lyrics = ttProperty(properties, "LYRICS");
   tags->iTunesGrouping = ttProperty(properties, "GROUPING");
   tags->movementName = ttProperty(properties, "MOVEMENTNAME");
-  tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTINDEX", &tags->movementIndex);
-  if(!tags->hasMovementIndex) { tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTNUMBER", &tags->movementIndex); }
+  tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTNUMBER", &tags->movementIndex);
+  if(!tags->hasMovementIndex) { tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTINDEX", &tags->movementIndex); }
   tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTCOUNT", &tags->movementCount);
   if(!tags->hasMovementCount) { tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTTOTAL", &tags->movementCount); }
   if(!tags->hasMovementCount) { tags->hasMovementCount = ttIntProperty(properties, "TOTALMOVEMENTS", &tags->movementCount); }
@@ -639,8 +652,8 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   ttReplaceProperty(properties, "LYRICS", tags->lyrics);
   ttReplaceProperty(properties, "GROUPING", tags->iTunesGrouping);
   ttReplaceProperty(properties, "MOVEMENTNAME", tags->movementName);
+  ttReplaceIntProperty(properties, "MOVEMENTNUMBER", tags->hasMovementIndex, tags->movementIndex);
   ttReplaceIntProperty(properties, "MOVEMENTINDEX", tags->hasMovementIndex, tags->movementIndex);
-  properties.erase(ttString("MOVEMENTNUMBER"));
   ttReplaceIntProperty(properties, "MOVEMENTCOUNT", tags->hasMovementCount, tags->movementCount);
   ttReplaceIntProperty(properties, "MOVEMENTTOTAL", tags->hasMovementCount, tags->movementCount);
   ttReplaceIntProperty(properties, "TOTALMOVEMENTS", tags->hasMovementCount, tags->movementCount);
