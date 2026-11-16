@@ -234,6 +234,17 @@ void writeFLACPictures(TagLib::FLAC::File *file, const TTArtworkCollection *coll
         picture->setNumColors(record.indexedColorCount);
         file->addPicture(picture);
     }
+
+    // Some tools prepend a (non-standard) ID3v2 tag to FLAC files so macOS Finder can
+    // show cover art, since Finder ignores native FLAC PICTURE blocks. TagLib preserves
+    // that tag verbatim on save, so without this its APIC frames would keep showing the
+    // old cover. Mirror the collection into it, but never create one on clean files.
+    // If this empties the tag, FLAC::File::save() removes it entirely.
+    if(file->hasID3v2Tag()) {
+        if(auto *id3 = file->ID3v2Tag(false)) {
+            writeID3Pictures(id3, collection);
+        }
+    }
 }
 
 }
