@@ -304,14 +304,11 @@ struct TTTagLibTags {
   char *album;
   char *albumArtist;
   char *genre;
-  int hasYear;
-  int year;
-  int hasTrackNumber;
-  int trackNumber;
+  char *year;
+  char *trackNumber;
   char *discNumber;
   char *composer;
-  int hasBPM;
-  int bpm;
+  char *bpm;
   char *comment;
   char *conductor;
   char *lyricist;
@@ -327,10 +324,8 @@ struct TTTagLibTags {
   char *lyrics;
   char *iTunesGrouping;
   char *movementName;
-  int hasMovementIndex;
-  int movementIndex;
-  int hasMovementCount;
-  int movementCount;
+  char *movementIndex;
+  char *movementCount;
   char *podcastCategory;
   char *podcastDescription;
   char *podcastID;
@@ -419,19 +414,6 @@ static char *ttEnglishFrameText(TagLib::ID3v2::Tag *tag, const char *frameID) {
 }
 } // extern "C++"
 
-static int ttIntProperty(const TagLib::PropertyMap &properties, const char *key, int *value) {
-  char *text = ttProperty(properties, key);
-  if(text == nullptr) { return 0; }
-  *value = std::atoi(text);
-  std::free(text);
-  return *value > 0;
-}
-
-static int ttIntPropertyWithFallback(const TagLib::PropertyMap &properties, const char *primaryKey, const char *fallbackKey, int *value) {
-  if(ttIntProperty(properties, primaryKey, value)) { return 1; }
-  return ttIntProperty(properties, fallbackKey, value);
-}
-
 static void ttReplaceProperty(TagLib::PropertyMap &properties, const char *key, const char *value) {
   const TagLib::String tagKey = ttString(key);
   if(value != nullptr && value[0] != '\0') {
@@ -442,19 +424,43 @@ static void ttReplaceProperty(TagLib::PropertyMap &properties, const char *key, 
   }
 }
 
-static void ttReplaceIntProperty(TagLib::PropertyMap &properties, const char *key, int hasValue, int value) {
-  if(hasValue) {
-    const std::string text = std::to_string(value);
-    ttReplaceProperty(properties, key, text.c_str());
-  }
-  else {
-    properties.erase(ttString(key));
-  }
+static std::string ttTrimmed(const std::string &text) {
+  const size_t first = text.find_first_not_of(" \t");
+  if(first == std::string::npos) { return std::string(); }
+  const size_t last = text.find_last_not_of(" \t");
+  return text.substr(first, last - first + 1);
 }
 
-static void ttReplaceIntPropertyWithAlias(TagLib::PropertyMap &properties, const char *primaryKey, const char *aliasKey, int hasValue, int value) {
-  ttReplaceIntProperty(properties, primaryKey, hasValue, value);
-  ttReplaceIntProperty(properties, aliasKey, hasValue, value);
+// Vorbis comments keep the total in its own field. "n" only changes TRACKNUMBER and
+// leaves an existing TRACKTOTAL/TOTALTRACKS alone; "n/N" writes TRACKNUMBER=n and
+// TRACKTOTAL=N (and keeps a TOTALTRACKS alias in step if the file has one).
+static void ttReplaceVorbisTrackNumber(TagLib::PropertyMap &properties, const char *value) {
+  if(value == nullptr || value[0] == '\0') { properties.erase(ttString("TRACKNUMBER")); return; }
+
+  const std::string text(value);
+  const size_t slash = text.find('/');
+  if(slash == std::string::npos) { ttReplaceProperty(properties, "TRACKNUMBER", value); return; }
+
+  const std::string number = ttTrimmed(text.substr(0, slash));
+  const std::string total = ttTrimmed(text.substr(slash + 1));
+  ttReplaceProperty(properties, "TRACKNUMBER", number.c_str());
+  if(total.empty()) { return; }
+  ttReplaceProperty(properties, "TRACKTOTAL", total.c_str());
+  if(properties.contains(ttString("TOTALTRACKS"))) { ttReplaceProperty(properties, "TOTALTRACKS", total.c_str()); }
+}
+
+// Shows "n/N" when a Vorbis file stores the total separately.
+static char *ttVorbisTrackNumber(const TagLib::PropertyMap &properties) {
+  char *number = ttProperty(properties, "TRACKNUMBER");
+  if(number == nullptr || std::strchr(number, '/') != nullptr) { return number; }
+
+  char *total = ttPropertyWithFallback(properties, "TRACKTOTAL", "TOTALTRACKS");
+  if(total == nullptr) { return number; }
+
+  const std::string combined = std::string(number) + "/" + total;
+  std::free(number);
+  std::free(total);
+  return ttDuplicate(combined.c_str());
 }
 
 static void ttSetID3TextFrame(TagLib::ID3v2::Tag *tag, const char *frameID, const char *value) {
@@ -471,15 +477,6 @@ static void ttSetID3TextFrame(TagLib::ID3v2::Tag *tag, const char *frameID, cons
   auto *frame = new TagLib::ID3v2::TextIdentificationFrame(id, TagLib::String::UTF8);
   frame->setText(ttString(value));
   tag->addFrame(frame);
-}
-
-static void ttSetID3IntFrame(TagLib::ID3v2::Tag *tag, const char *frameID, int hasValue, int value) {
-  const TagLib::ByteVector id(frameID);
-  tag->removeFrames(id);
-  if(!hasValue) { return; }
-
-  const std::string text = std::to_string(value);
-  ttSetID3TextFrame(tag, frameID, text.c_str());
 }
 
 // Replaces only the "eng" frame with an empty description; other languages and
@@ -521,11 +518,11 @@ static void ttApplyID3Frames(TagLib::ID3v2::Tag *tag, const TTTagLibTags *tags) 
   ttSetID3TextFrame(tag, "TALB", tags->album);
   ttSetID3TextFrame(tag, "TPE2", tags->albumArtist);
   ttSetID3TextFrame(tag, "TCON", tags->genre);
-  ttSetID3IntFrame(tag, "TDRC", tags->hasYear, tags->year);
-  ttSetID3IntFrame(tag, "TRCK", tags->hasTrackNumber, tags->trackNumber);
+  ttSetID3TextFrame(tag, "TDRC", tags->year);
+  ttSetID3TextFrame(tag, "TRCK", tags->trackNumber);
   ttSetID3TextFrame(tag, "TPOS", tags->discNumber);
   ttSetID3TextFrame(tag, "TCOM", tags->composer);
-  ttSetID3IntFrame(tag, "TBPM", tags->hasBPM, tags->bpm);
+  ttSetID3TextFrame(tag, "TBPM", tags->bpm);
   ttSetID3CommentFrame(tag, tags->comment);
   ttSetID3LyricsFrame(tag, tags->lyrics);
   ttSetID3TextFrame(tag, "TPE3", tags->conductor);
@@ -541,8 +538,8 @@ static void ttApplyID3Frames(TagLib::ID3v2::Tag *tag, const TTTagLibTags *tags) 
   ttSetID3TextFrame(tag, "TKEY", tags->initialKey);
   ttSetID3TextFrame(tag, "GRP1", tags->iTunesGrouping);
   ttSetID3TextFrame(tag, "MVNM", tags->movementName);
-  ttSetID3IntFrame(tag, "MVIN", tags->hasMovementIndex, tags->movementIndex);
-  ttSetID3IntFrame(tag, "MVCN", tags->hasMovementCount, tags->movementCount);
+  ttSetID3TextFrame(tag, "MVIN", tags->movementIndex);
+  ttSetID3TextFrame(tag, "MVCN", tags->movementCount);
   ttSetID3TextFrame(tag, "TCAT", tags->podcastCategory);
   ttSetID3TextFrame(tag, "TDES", tags->podcastDescription);
   ttSetID3TextFrame(tag, "TGID", tags->podcastID);
@@ -647,11 +644,13 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   tags->album = ttProperty(properties, "ALBUM");
   tags->albumArtist = ttProperty(properties, "ALBUMARTIST");
   tags->genre = ttProperty(properties, "GENRE");
-  tags->hasYear = ttIntProperty(properties, "DATE", &tags->year);
-  tags->hasTrackNumber = ttIntProperty(properties, "TRACKNUMBER", &tags->trackNumber);
+  const bool isID3File = dynamic_cast<TagLib::MPEG::File *>(fileRef.file()) != nullptr
+    || dynamic_cast<TagLib::RIFF::AIFF::File *>(fileRef.file()) != nullptr;
+  tags->year = ttProperty(properties, "DATE");
+  tags->trackNumber = isID3File ? ttProperty(properties, "TRACKNUMBER") : ttVorbisTrackNumber(properties);
   tags->discNumber = ttProperty(properties, "DISCNUMBER");
   tags->composer = ttProperty(properties, "COMPOSER");
-  tags->hasBPM = ttIntProperty(properties, "BPM", &tags->bpm);
+  tags->bpm = ttProperty(properties, "BPM");
   tags->comment = ttProperty(properties, "COMMENT");
   tags->conductor = ttProperty(properties, "CONDUCTOR");
   tags->lyricist = ttProperty(properties, "LYRICIST");
@@ -667,11 +666,9 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   tags->lyrics = ttProperty(properties, "LYRICS");
   tags->iTunesGrouping = ttProperty(properties, "GROUPING");
   tags->movementName = ttProperty(properties, "MOVEMENTNAME");
-  tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTNUMBER", &tags->movementIndex);
-  if(!tags->hasMovementIndex) { tags->hasMovementIndex = ttIntProperty(properties, "MOVEMENTINDEX", &tags->movementIndex); }
-  tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTCOUNT", &tags->movementCount);
-  if(!tags->hasMovementCount) { tags->hasMovementCount = ttIntProperty(properties, "MOVEMENTTOTAL", &tags->movementCount); }
-  if(!tags->hasMovementCount) { tags->hasMovementCount = ttIntProperty(properties, "TOTALMOVEMENTS", &tags->movementCount); }
+  tags->movementIndex = ttPropertyWithFallback(properties, "MOVEMENTNUMBER", "MOVEMENTINDEX");
+  tags->movementCount = ttPropertyWithFallback(properties, "MOVEMENTCOUNT", "MOVEMENTTOTAL");
+  if(tags->movementCount == nullptr) { tags->movementCount = ttProperty(properties, "TOTALMOVEMENTS"); }
   tags->podcastCategory = ttProperty(properties, "PODCASTCATEGORY");
   tags->podcastDescription = ttPropertyWithFallback(properties, "PODCASTDESCRIPTION", "PODCASTDESC");
   tags->podcastID = ttProperty(properties, "PODCASTID");
@@ -687,14 +684,7 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
     tags->lyrics = ttEnglishFrameText<TagLib::ID3v2::UnsynchronizedLyricsFrame>(id3, "USLT");
     if(tags->fileOwner == nullptr) { tags->fileOwner = ttID3TextFrame(id3, "TOWN"); }
     if(tags->initialKey == nullptr) { tags->initialKey = ttID3TextFrame(id3, "TKEY"); }
-    if(!tags->hasMovementCount) {
-      char *movementCount = ttID3TextFrame(id3, "MVCN");
-      if(movementCount != nullptr) {
-        tags->movementCount = std::atoi(movementCount);
-        tags->hasMovementCount = tags->movementCount > 0;
-        std::free(movementCount);
-      }
-    }
+    if(tags->movementCount == nullptr) { tags->movementCount = ttID3TextFrame(id3, "MVCN"); }
     if(tags->podcastDescription == nullptr) { tags->podcastDescription = ttID3TextFrame(id3, "TDES"); }
     if(tags->podcastKeywords == nullptr) { tags->podcastKeywords = ttID3TextFrame(id3, "TKWD"); }
   }
@@ -722,11 +712,11 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   ttReplaceProperty(properties, "ALBUM", tags->album);
   ttReplaceProperty(properties, "ALBUMARTIST", tags->albumArtist);
   ttReplaceProperty(properties, "GENRE", tags->genre);
-  ttReplaceIntProperty(properties, "DATE", tags->hasYear, tags->year);
-  ttReplaceIntProperty(properties, "TRACKNUMBER", tags->hasTrackNumber, tags->trackNumber);
+  ttReplaceProperty(properties, "DATE", tags->year);
+  ttReplaceVorbisTrackNumber(properties, tags->trackNumber);
   ttReplaceProperty(properties, "DISCNUMBER", tags->discNumber);
   ttReplaceProperty(properties, "COMPOSER", tags->composer);
-  ttReplaceIntProperty(properties, "BPM", tags->hasBPM, tags->bpm);
+  ttReplaceProperty(properties, "BPM", tags->bpm);
   ttReplaceProperty(properties, "COMMENT", tags->comment);
   ttReplaceProperty(properties, "CONDUCTOR", tags->conductor);
   ttReplaceProperty(properties, "LYRICIST", tags->lyricist);
@@ -744,11 +734,11 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   ttReplaceProperty(properties, "LYRICS", tags->lyrics);
   ttReplaceProperty(properties, "GROUPING", tags->iTunesGrouping);
   ttReplaceProperty(properties, "MOVEMENTNAME", tags->movementName);
-  ttReplaceIntProperty(properties, "MOVEMENTNUMBER", tags->hasMovementIndex, tags->movementIndex);
-  ttReplaceIntProperty(properties, "MOVEMENTINDEX", tags->hasMovementIndex, tags->movementIndex);
-  ttReplaceIntProperty(properties, "MOVEMENTCOUNT", tags->hasMovementCount, tags->movementCount);
-  ttReplaceIntProperty(properties, "MOVEMENTTOTAL", tags->hasMovementCount, tags->movementCount);
-  ttReplaceIntProperty(properties, "TOTALMOVEMENTS", tags->hasMovementCount, tags->movementCount);
+  ttReplaceProperty(properties, "MOVEMENTNUMBER", tags->movementIndex);
+  ttReplaceProperty(properties, "MOVEMENTINDEX", tags->movementIndex);
+  ttReplaceProperty(properties, "MOVEMENTCOUNT", tags->movementCount);
+  ttReplaceProperty(properties, "MOVEMENTTOTAL", tags->movementCount);
+  ttReplaceProperty(properties, "TOTALMOVEMENTS", tags->movementCount);
   ttReplaceProperty(properties, "PODCASTCATEGORY", tags->podcastCategory);
   ttReplaceProperty(properties, "PODCASTDESCRIPTION", tags->podcastDescription);
   properties.erase(ttString("PODCASTDESC"));
@@ -799,8 +789,11 @@ void TTTagLibFreeTags(TTTagLibTags *tags) {
   std::free(tags->album);
   std::free(tags->albumArtist);
   std::free(tags->genre);
+  std::free(tags->year);
+  std::free(tags->trackNumber);
   std::free(tags->discNumber);
   std::free(tags->composer);
+  std::free(tags->bpm);
   std::free(tags->comment);
   std::free(tags->conductor);
   std::free(tags->lyricist);
@@ -816,6 +809,8 @@ void TTTagLibFreeTags(TTTagLibTags *tags) {
   std::free(tags->lyrics);
   std::free(tags->iTunesGrouping);
   std::free(tags->movementName);
+  std::free(tags->movementIndex);
+  std::free(tags->movementCount);
   std::free(tags->podcastCategory);
   std::free(tags->podcastDescription);
   std::free(tags->podcastID);
