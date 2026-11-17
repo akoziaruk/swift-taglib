@@ -35,6 +35,9 @@
 #include "fileref.h"
 #include "tpropertymap.h"
 #include "aifffile.h"
+#include "mpegfile.h"
+#include "id3v2tag.h"
+#include "id3v2header.h"
 #include "textidentificationframe.h"
 #include "commentsframe.h"
 #include "unsynchronizedlyricsframe.h"
@@ -380,11 +383,41 @@ static char *ttID3TextFrame(TagLib::ID3v2::Tag *tag, const char *frameID) {
   return ttDuplicateString(frames.front()->toString());
 }
 
-static char *ttAIFFTextFrame(const char *path, const char *frameID) {
-  TagLib::RIFF::AIFF::File file(path, true);
-  if(!file.isValid()) { return nullptr; }
-  return ttID3TextFrame(file.tag(), frameID);
+// Returns the file's ID3v2 tag when it is an MP3 or AIFF file that already has one.
+static TagLib::ID3v2::Tag *ttExistingID3v2Tag(TagLib::File *file) {
+  if(auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file)) {
+    return mpeg->hasID3v2Tag() ? mpeg->ID3v2Tag() : nullptr;
+  }
+  if(auto *aiff = dynamic_cast<TagLib::RIFF::AIFF::File *>(file)) {
+    return aiff->hasID3v2Tag() ? aiff->tag() : nullptr;
+  }
+  return nullptr;
 }
+
+static bool ttIsEnglish(const TagLib::ByteVector &language) {
+  return language == "eng" || language == "ENG";
+}
+
+// The COMM/USLT frame TrackTag edits: language "eng" with an empty description.
+// Frames in other languages or with a description (iTunNORM, Serato, ...) are not ours.
+extern "C++" {
+template <typename FrameType>
+static FrameType *ttEnglishFrame(TagLib::ID3v2::Tag *tag, const char *frameID) {
+  for(auto *frame : tag->frameList(TagLib::ByteVector(frameID))) {
+    auto *typed = dynamic_cast<FrameType *>(frame);
+    if(typed != nullptr && ttIsEnglish(typed->language()) && typed->description().isEmpty()) {
+      return typed;
+    }
+  }
+  return nullptr;
+}
+
+template <typename FrameType>
+static char *ttEnglishFrameText(TagLib::ID3v2::Tag *tag, const char *frameID) {
+  FrameType *frame = ttEnglishFrame<FrameType>(tag, frameID);
+  return frame == nullptr ? nullptr : ttDuplicateString(frame->text());
+}
+} // extern "C++"
 
 static int ttIntProperty(const TagLib::PropertyMap &properties, const char *key, int *value) {
   char *text = ttProperty(properties, key);
@@ -426,8 +459,14 @@ static void ttReplaceIntPropertyWithAlias(TagLib::PropertyMap &properties, const
 
 static void ttSetID3TextFrame(TagLib::ID3v2::Tag *tag, const char *frameID, const char *value) {
   const TagLib::ByteVector id(frameID);
+  const bool hasValue = value != nullptr && value[0] != '\0';
+  const TagLib::ID3v2::FrameList existing = tag->frameList(id);
+
+  // Leave the frame byte-for-byte alone when its text did not change.
+  if(hasValue && existing.size() == 1 && existing.front()->toString() == ttString(value)) { return; }
+
   tag->removeFrames(id);
-  if(value == nullptr || value[0] == '\0') { return; }
+  if(!hasValue) { return; }
 
   auto *frame = new TagLib::ID3v2::TextIdentificationFrame(id, TagLib::String::UTF8);
   frame->setText(ttString(value));
@@ -443,35 +482,40 @@ static void ttSetID3IntFrame(TagLib::ID3v2::Tag *tag, const char *frameID, int h
   ttSetID3TextFrame(tag, frameID, text.c_str());
 }
 
-static void ttSetID3CommentFrame(TagLib::ID3v2::Tag *tag, const char *value) {
-  tag->removeFrames(TagLib::ByteVector("COMM"));
-  if(value == nullptr || value[0] == '\0') { return; }
+// Replaces only the "eng" frame with an empty description; other languages and
+// described frames are kept as they are.
+extern "C++" {
+template <typename FrameType>
+static void ttSetID3EnglishFrame(TagLib::ID3v2::Tag *tag, const char *frameID, const char *value) {
+  const bool hasValue = value != nullptr && value[0] != '\0';
+  FrameType *current = ttEnglishFrame<FrameType>(tag, frameID);
+  if(hasValue && current != nullptr && current->text() == ttString(value)) { return; }
 
-  auto *frame = new TagLib::ID3v2::CommentsFrame(TagLib::String::UTF8);
+  while(current != nullptr) {
+    tag->removeFrame(current, true);
+    current = ttEnglishFrame<FrameType>(tag, frameID);
+  }
+  if(!hasValue) { return; }
+
+  auto *frame = new FrameType(TagLib::String::UTF8);
   frame->setLanguage(TagLib::ByteVector("eng"));
   frame->setDescription(TagLib::String("", TagLib::String::UTF8));
   frame->setText(ttString(value));
   tag->addFrame(frame);
+}
+} // extern "C++"
+
+static void ttSetID3CommentFrame(TagLib::ID3v2::Tag *tag, const char *value) {
+  ttSetID3EnglishFrame<TagLib::ID3v2::CommentsFrame>(tag, "COMM", value);
 }
 
 static void ttSetID3LyricsFrame(TagLib::ID3v2::Tag *tag, const char *value) {
-  tag->removeFrames(TagLib::ByteVector("USLT"));
-  if(value == nullptr || value[0] == '\0') { return; }
-
-  auto *frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF8);
-  frame->setLanguage(TagLib::ByteVector("eng"));
-  frame->setDescription(TagLib::String("", TagLib::String::UTF8));
-  frame->setText(ttString(value));
-  tag->addFrame(frame);
+  ttSetID3EnglishFrame<TagLib::ID3v2::UnsynchronizedLyricsFrame>(tag, "USLT", value);
 }
 
-static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **error) {
-  TagLib::RIFF::AIFF::File file(path, true);
-  if(!file.isValid()) { ttSetError(error, "TagLib could not open the AIFF file."); return 0; }
-
-  TagLib::ID3v2::Tag *tag = file.tag();
-  if(tag == nullptr) { ttSetError(error, "TagLib could not create an AIFF ID3 tag."); return 0; }
-
+// Writes every field TrackTag models as an individual ID3v2 frame. Frames TrackTag
+// does not model (TXXX, POPM, GEOB, PRIV, APIC, CHAP, ...) are never touched.
+static void ttApplyID3Frames(TagLib::ID3v2::Tag *tag, const TTTagLibTags *tags) {
   ttSetID3TextFrame(tag, "TIT2", tags->title);
   ttSetID3TextFrame(tag, "TPE1", tags->artist);
   ttSetID3TextFrame(tag, "TALB", tags->album);
@@ -505,7 +549,44 @@ static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **er
   ttSetID3TextFrame(tag, "TKWD", tags->podcastKeywords);
   ttSetID3TextFrame(tag, "TOFN", tags->originalFilename);
 
+}
+
+static int ttWriteAIFFTags(const char *path, const TTTagLibTags *tags, char **error) {
+  TagLib::RIFF::AIFF::File file(path, false);
+  if(!file.isValid()) { ttSetError(error, "TagLib could not open the AIFF file."); return 0; }
+
+  TagLib::ID3v2::Tag *tag = file.tag();
+  if(tag == nullptr) { ttSetError(error, "TagLib could not create an AIFF ID3 tag."); return 0; }
+
+  ttApplyID3Frames(tag, tags);
+
   if(!file.save(TagLib::ID3v2::v4)) { ttSetError(error, "TagLib failed to save AIFF metadata."); return 0; }
+  return 1;
+}
+
+// Keeps the file's ID3v2 version (v2.2 can only be rendered as v2.3). Files without
+// an ID3v2 tag get v2.3, as TrackTag wrote before.
+static TagLib::ID3v2::Version ttMPEGSaveVersion(TagLib::MPEG::File &file) {
+  if(!file.hasID3v2Tag()) { return TagLib::ID3v2::v3; }
+  return file.ID3v2Tag()->header()->majorVersion() >= 4 ? TagLib::ID3v2::v4 : TagLib::ID3v2::v3;
+}
+
+static int ttWriteMPEGTags(const char *path, const TTTagLibTags *tags, char **error) {
+  TagLib::MPEG::File file(path, false);
+  if(!file.isValid()) { ttSetError(error, "TagLib could not open the MP3 file."); return 0; }
+
+  const TagLib::ID3v2::Version version = ttMPEGSaveVersion(file);
+  TagLib::ID3v2::Tag *tag = file.ID3v2Tag(true);
+  if(tag == nullptr) { ttSetError(error, "TagLib could not create an MP3 ID3 tag."); return 0; }
+
+  ttApplyID3Frames(tag, tags);
+
+  // StripNone + DoNotDuplicate: existing ID3v1/APE tags are written back unchanged and
+  // missing ones are not created.
+  if(!file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone, version, TagLib::File::DoNotDuplicate)) {
+    ttSetError(error, "TagLib failed to save MP3 metadata.");
+    return 0;
+  }
   return 1;
 }
 
@@ -595,19 +676,27 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   tags->podcastDescription = ttPropertyWithFallback(properties, "PODCASTDESCRIPTION", "PODCASTDESC");
   tags->podcastID = ttProperty(properties, "PODCASTID");
   tags->podcastKeywords = ttPropertyWithFallback(properties, "PODCASTKEYWORDS", "KEYWORDS");
-  if(ttHasExtension(path, "aiff") || ttHasExtension(path, "aif")) {
-    if(tags->fileOwner == nullptr) { tags->fileOwner = ttAIFFTextFrame(path, "TOWN"); }
-    if(tags->initialKey == nullptr) { tags->initialKey = ttAIFFTextFrame(path, "TKEY"); }
+  if(TagLib::ID3v2::Tag *id3 = ttExistingID3v2Tag(fileRef.file())) {
+    // Read the same frames ttApplyID3Frames writes, so saving never copies
+    // values between frames (e.g. GRP1 into TIT1, or a German COMM into "eng").
+    std::free(tags->grouping);
+    tags->grouping = ttID3TextFrame(id3, "TIT1");
+    std::free(tags->comment);
+    tags->comment = ttEnglishFrameText<TagLib::ID3v2::CommentsFrame>(id3, "COMM");
+    std::free(tags->lyrics);
+    tags->lyrics = ttEnglishFrameText<TagLib::ID3v2::UnsynchronizedLyricsFrame>(id3, "USLT");
+    if(tags->fileOwner == nullptr) { tags->fileOwner = ttID3TextFrame(id3, "TOWN"); }
+    if(tags->initialKey == nullptr) { tags->initialKey = ttID3TextFrame(id3, "TKEY"); }
     if(!tags->hasMovementCount) {
-      char *movementCount = ttAIFFTextFrame(path, "MVCN");
+      char *movementCount = ttID3TextFrame(id3, "MVCN");
       if(movementCount != nullptr) {
         tags->movementCount = std::atoi(movementCount);
         tags->hasMovementCount = tags->movementCount > 0;
         std::free(movementCount);
       }
     }
-    if(tags->podcastDescription == nullptr) { tags->podcastDescription = ttAIFFTextFrame(path, "TDES"); }
-    if(tags->podcastKeywords == nullptr) { tags->podcastKeywords = ttAIFFTextFrame(path, "TKWD"); }
+    if(tags->podcastDescription == nullptr) { tags->podcastDescription = ttID3TextFrame(id3, "TDES"); }
+    if(tags->podcastKeywords == nullptr) { tags->podcastKeywords = ttID3TextFrame(id3, "TKWD"); }
   }
   tags->originalFilename = ttProperty(properties, "ORIGINALFILENAME");
 
@@ -619,6 +708,9 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   if(tags == nullptr) { ttSetError(error, "Invalid tag input."); return 0; }
   if(ttHasExtension(path, "aiff") || ttHasExtension(path, "aif")) {
     return ttWriteAIFFTags(path, tags, error);
+  }
+  if(ttHasExtension(path, "mp3")) {
+    return ttWriteMPEGTags(path, tags, error);
   }
 
   TagLib::FileRef fileRef(path, true);

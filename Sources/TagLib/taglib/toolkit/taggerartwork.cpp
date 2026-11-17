@@ -9,6 +9,7 @@
 #include <fileref.h>
 #include <flacfile.h>
 #include <flacpicture.h>
+#include <id3v2header.h>
 #include <id3v2tag.h>
 #include <mpegfile.h>
 #include <tbytevector.h>
@@ -112,6 +113,12 @@ TagLib::ID3v2::Tag *id3Tag(TagLib::File *file, bool create) {
     return nullptr;
 }
 
+// Same rule as ttMPEGSaveVersion in tvariant.cpp: keep v2.3/v2.4, new tags get v2.3.
+TagLib::ID3v2::Version mpegSaveVersion(TagLib::MPEG::File &file) {
+    if(!file.hasID3v2Tag()) { return TagLib::ID3v2::v3; }
+    return file.ID3v2Tag()->header()->majorVersion() >= 4 ? TagLib::ID3v2::v4 : TagLib::ID3v2::v3;
+}
+
 std::vector<TagLib::ID3v2::AttachedPictureFrame *> id3Pictures(TagLib::ID3v2::Tag *tag) {
     std::vector<TagLib::ID3v2::AttachedPictureFrame *> result;
     if(tag == nullptr) { return result; }
@@ -204,13 +211,16 @@ void writeID3Pictures(TagLib::ID3v2::Tag *tag, const TTArtworkCollection *collec
     for(int32_t index = 0; index < collection->count; ++index) {
         const TTArtworkRecord &record = collection->items[index];
         auto *picture = new TagLib::ID3v2::AttachedPictureFrame();
-        picture->setTextEncoding(TagLib::String::UTF8);
-        picture->setType(static_cast<TagLib::ID3v2::AttachedPictureFrame::Type>(record.type));
-        picture->setMimeType(TagLib::String(record.mimeType == nullptr ? "" : record.mimeType));
-        picture->setDescription(TagLib::String(
+        const TagLib::String description(
             record.description == nullptr ? "" : record.description,
             TagLib::String::UTF8
-        ));
+        );
+        // Latin-1 when it fits, so pictures written back unchanged keep their bytes
+        // (UTF-8 descriptions are re-encoded as UTF-16 in ID3v2.3).
+        picture->setTextEncoding(description.isLatin1() ? TagLib::String::Latin1 : TagLib::String::UTF8);
+        picture->setType(static_cast<TagLib::ID3v2::AttachedPictureFrame::Type>(record.type));
+        picture->setMimeType(TagLib::String(record.mimeType == nullptr ? "" : record.mimeType));
+        picture->setDescription(description);
         picture->setPicture(pictureData(record));
         tag->addFrame(picture);
     }
@@ -297,6 +307,18 @@ int32_t TTArtworkWriteCollection(
     if(file.isNull() || file.file() == nullptr) {
         setError(error, "TagLib could not open the file.");
         return 0;
+    }
+
+    if(auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.file())) {
+        // Keep the ID3v2 version and leave ID3v1/APE as they are: FileRef::save()
+        // would upgrade to v2.4 and create an ID3v1 tag.
+        const TagLib::ID3v2::Version version = mpegSaveVersion(*mpeg);
+        writeID3Pictures(mpeg->ID3v2Tag(true), collection);
+        if(!mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone, version, TagLib::File::DoNotDuplicate)) {
+            setError(error, "TagLib failed to save artwork.");
+            return 0;
+        }
+        return 1;
     }
 
     if(auto *flac = dynamic_cast<TagLib::FLAC::File *>(file.file())) {
