@@ -431,30 +431,34 @@ static std::string ttTrimmed(const std::string &text) {
   return text.substr(first, last - first + 1);
 }
 
-// Vorbis comments keep the total in its own field. "n" only changes TRACKNUMBER and
-// leaves an existing TRACKTOTAL/TOTALTRACKS alone; "n/N" writes TRACKNUMBER=n and
-// TRACKTOTAL=N (and keeps a TOTALTRACKS alias in step if the file has one).
-static void ttReplaceVorbisTrackNumber(TagLib::PropertyMap &properties, const char *value) {
-  if(value == nullptr || value[0] == '\0') { properties.erase(ttString("TRACKNUMBER")); return; }
-
-  const std::string text(value);
+// Vorbis comments keep the number and its total in separate fields (TRACKNUMBER +
+// TRACKTOTAL, DISCNUMBER + DISCTOTAL), while the app edits them as one "n" or "n/N"
+// value, as ID3's TRCK/TPOS do. The typed value replaces both fields, so every format
+// stores the same thing:
+//   ""    -> removes the number and the total
+//   "n"   -> number = n, total removed
+//   "n/N" -> number = n, total = N
+// An alias total key (TOTALTRACKS/TOTALDISCS) the file already has is kept in step with
+// the main one, or removed with it, so the two can never disagree.
+static void ttReplaceVorbisNumberPair(TagLib::PropertyMap &properties, const char *value,
+                                      const char *numberKey, const char *totalKey, const char *aliasTotalKey) {
+  const std::string text = value == nullptr ? std::string() : std::string(value);
   const size_t slash = text.find('/');
-  if(slash == std::string::npos) { ttReplaceProperty(properties, "TRACKNUMBER", value); return; }
+  const std::string number = ttTrimmed(slash == std::string::npos ? text : text.substr(0, slash));
+  const std::string total = slash == std::string::npos ? std::string() : ttTrimmed(text.substr(slash + 1));
 
-  const std::string number = ttTrimmed(text.substr(0, slash));
-  const std::string total = ttTrimmed(text.substr(slash + 1));
-  ttReplaceProperty(properties, "TRACKNUMBER", number.c_str());
-  if(total.empty()) { return; }
-  ttReplaceProperty(properties, "TRACKTOTAL", total.c_str());
-  if(properties.contains(ttString("TOTALTRACKS"))) { ttReplaceProperty(properties, "TOTALTRACKS", total.c_str()); }
+  ttReplaceProperty(properties, numberKey, number.c_str());
+  ttReplaceProperty(properties, totalKey, total.c_str());
+  if(properties.contains(ttString(aliasTotalKey))) { ttReplaceProperty(properties, aliasTotalKey, total.c_str()); }
 }
 
 // Shows "n/N" when a Vorbis file stores the total separately.
-static char *ttVorbisTrackNumber(const TagLib::PropertyMap &properties) {
-  char *number = ttProperty(properties, "TRACKNUMBER");
+static char *ttVorbisNumberPair(const TagLib::PropertyMap &properties,
+                                const char *numberKey, const char *totalKey, const char *aliasTotalKey) {
+  char *number = ttProperty(properties, numberKey);
   if(number == nullptr || std::strchr(number, '/') != nullptr) { return number; }
 
-  char *total = ttPropertyWithFallback(properties, "TRACKTOTAL", "TOTALTRACKS");
+  char *total = ttPropertyWithFallback(properties, totalKey, aliasTotalKey);
   if(total == nullptr) { return number; }
 
   const std::string combined = std::string(number) + "/" + total;
@@ -647,8 +651,10 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   const bool isID3File = dynamic_cast<TagLib::MPEG::File *>(fileRef.file()) != nullptr
     || dynamic_cast<TagLib::RIFF::AIFF::File *>(fileRef.file()) != nullptr;
   tags->year = ttProperty(properties, "DATE");
-  tags->trackNumber = isID3File ? ttProperty(properties, "TRACKNUMBER") : ttVorbisTrackNumber(properties);
-  tags->discNumber = ttProperty(properties, "DISCNUMBER");
+  tags->trackNumber = isID3File ? ttProperty(properties, "TRACKNUMBER")
+                                : ttVorbisNumberPair(properties, "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS");
+  tags->discNumber = isID3File ? ttProperty(properties, "DISCNUMBER")
+                               : ttVorbisNumberPair(properties, "DISCNUMBER", "DISCTOTAL", "TOTALDISCS");
   tags->composer = ttProperty(properties, "COMPOSER");
   tags->bpm = ttProperty(properties, "BPM");
   tags->comment = ttProperty(properties, "COMMENT");
@@ -713,8 +719,8 @@ int TTTagLibWrite(const char *path, const TTTagLibTags *tags, char **error) {
   ttReplaceProperty(properties, "ALBUMARTIST", tags->albumArtist);
   ttReplaceProperty(properties, "GENRE", tags->genre);
   ttReplaceProperty(properties, "DATE", tags->year);
-  ttReplaceVorbisTrackNumber(properties, tags->trackNumber);
-  ttReplaceProperty(properties, "DISCNUMBER", tags->discNumber);
+  ttReplaceVorbisNumberPair(properties, tags->trackNumber, "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS");
+  ttReplaceVorbisNumberPair(properties, tags->discNumber, "DISCNUMBER", "DISCTOTAL", "TOTALDISCS");
   ttReplaceProperty(properties, "COMPOSER", tags->composer);
   ttReplaceProperty(properties, "BPM", tags->bpm);
   ttReplaceProperty(properties, "COMMENT", tags->comment);
