@@ -506,6 +506,17 @@ static void ttSetID3EnglishFrame(TagLib::ID3v2::Tag *tag, const char *frameID, c
 }
 } // extern "C++"
 
+// TDRC is the only ID3v2.4 date frame. Files tagged by other tools can still carry
+// ID3v2.3 date frames (TYER/TDAT/TIME/TRDA) inside a v2.4 tag, where TagLib keeps
+// them as separate frames and maps them to DATE too. Remove them, so a stale one
+// can never be read back instead of the date the user set.
+static void ttSetID3DateFrame(TagLib::ID3v2::Tag *tag, const char *value) {
+  for(const char *legacyID : {"TYER", "TDAT", "TIME", "TRDA"}) {
+    tag->removeFrames(TagLib::ByteVector(legacyID));
+  }
+  ttSetID3TextFrame(tag, "TDRC", value);
+}
+
 static void ttSetID3CommentFrame(TagLib::ID3v2::Tag *tag, const char *value) {
   ttSetID3EnglishFrame<TagLib::ID3v2::CommentsFrame>(tag, "COMM", value);
 }
@@ -522,7 +533,7 @@ static void ttApplyID3Frames(TagLib::ID3v2::Tag *tag, const TTTagLibTags *tags) 
   ttSetID3TextFrame(tag, "TALB", tags->album);
   ttSetID3TextFrame(tag, "TPE2", tags->albumArtist);
   ttSetID3TextFrame(tag, "TCON", tags->genre);
-  ttSetID3TextFrame(tag, "TDRC", tags->year);
+  ttSetID3DateFrame(tag, tags->year);
   ttSetID3TextFrame(tag, "TRCK", tags->trackNumber);
   ttSetID3TextFrame(tag, "TPOS", tags->discNumber);
   ttSetID3TextFrame(tag, "TCOM", tags->composer);
@@ -682,6 +693,13 @@ int TTTagLibRead(const char *path, TTTagLibTags *tags, char **error) {
   if(TagLib::ID3v2::Tag *id3 = ttExistingID3v2Tag(fileRef.file())) {
     // Read the same frames ttApplyID3Frames writes, so saving never copies
     // values between frames (e.g. GRP1 into TIT1, or a German COMM into "eng").
+    // DATE lists every date frame in frame order, so a stray v2.3 TYER placed before
+    // TDRC would win. TDRC is the frame ttApplyID3Frames writes; v2.2/v2.3 tags have
+    // their TYER(+TDAT) folded into TDRC by TagLib while parsing.
+    if(char *recordingDate = ttID3TextFrame(id3, "TDRC")) {
+      std::free(tags->year);
+      tags->year = recordingDate;
+    }
     std::free(tags->grouping);
     tags->grouping = ttID3TextFrame(id3, "TIT1");
     std::free(tags->comment);
